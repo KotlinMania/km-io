@@ -65,9 +65,11 @@ jobs:
               ':(exclude).github/workflows/ci.yml' \
               ':(exclude).github/workflows/publish.yml' \
               ':(exclude).github/scripts/central-release.py' \
+              ':(exclude).github/scripts/test-central-release.py' \
               ':(exclude)buildSrc/src/main/java/io/github/kotlinmania/build/CentralPortalSupport.java' \
               ':(exclude)build.gradle.kts'
           fi
+          python3 -B .github/scripts/test-central-release.py
           printf 'head=%s\nname=%s\nversion=%s\ngroup=%s\n' "$EXPECTED_HEAD" "$name" "$version" "$group" >> "$GITHUB_OUTPUT"
 
   platform-ci:

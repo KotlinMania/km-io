@@ -77,10 +77,11 @@ def inventory(root, meta):
             fail(f"Not a regular file: {path}")
         if path.name.startswith("maven-metadata.xml") or path.suffix in {f".{c}" for c in CHECKSUMS}:
             continue
-        if path.suffix not in PAYLOAD_TYPES:
-            fail(f"Unexpected file in staged publication: {path}")
         relative = path.relative_to(root).as_posix()
-        artifact_coordinate(relative, meta)
+        artifact = artifact_coordinate(relative, meta)
+        tooling_metadata = f"{meta['name']}-{meta['version']}-kotlin-tooling-metadata.json"
+        if path.suffix not in PAYLOAD_TYPES and (artifact != meta["name"] or path.name != tooling_metadata):
+            fail(f"Unexpected file in staged publication: {path}")
         artifacts[relative] = digest(path)
     if not artifacts:
         fail(f"No Maven artifacts staged at {root}")
@@ -223,10 +224,11 @@ def assemble(args):
     if args.output.name != expected_filename:
         fail(f"Bundle filename must be {expected_filename}")
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="central-release-", dir=args.output.parent) as temp:
+    with (tempfile.TemporaryDirectory(prefix="central-release-", dir=args.output.parent) as temp,
+          tempfile.TemporaryDirectory(prefix="km-gpg-", dir="/tmp") as key_temp):
         folder = Path(temp)
         if args.sign:
-            command, password = gpg_environment(folder / "gnupg")
+            command, password = gpg_environment(Path(key_temp) / "gnupg")
         temporary_bundle = folder / expected_filename
         with zipfile.ZipFile(temporary_bundle, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=2) as bundle:
             for index, (relative, source) in enumerate(sorted(all_files.items())):

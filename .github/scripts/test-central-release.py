@@ -41,6 +41,7 @@ class ReleaseShards(unittest.TestCase):
         component = {"group": GROUP, "module": ROOT, "version": VERSION}
         values = [{"files": [{"url": filename, "size": len(jar), "sha256": hashlib.sha256(jar).hexdigest()}]}]
         if artifact == ROOT:
+            (path / (stem + "-kotlin-tooling-metadata.json")).write_text("{}")
             values.append({"available-at": {"group": GROUP, "module": TARGET, "version": VERSION,
                                             "url": f"../../{TARGET}/{VERSION}/{TARGET}-{VERSION}.module"}})
         else:
