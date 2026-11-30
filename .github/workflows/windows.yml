@@ -58,20 +58,22 @@ jobs:
 
       - name: Build Windows target and C wrapper (mingwX64)
         if: ${{ (inputs.phase || 'build-and-test') != 'test-only' }}
+        shell: pwsh
         run: >
           ./gradlew
           compileKotlinMingwX64
           mingwX64TestBinaries
-          -Dorg.gradle.jvmargs=-Xmx6g
+          "-Dorg.gradle.jvmargs=-Xmx6g"
           --max-workers=1
           --no-configuration-cache
 
       - name: Test Windows target (mingwX64)
         if: ${{ (inputs.phase || 'build-and-test') != 'build-only' }}
+        shell: pwsh
         run: >
           ./gradlew
           mingwX64Test
-          -Dorg.gradle.jvmargs=-Xmx6g
+          "-Dorg.gradle.jvmargs=-Xmx6g"
           --max-workers=1
           --no-configuration-cache
 
