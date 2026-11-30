@@ -62,6 +62,8 @@ jobs:
           ./gradlew
           compileKotlinMingwX64
           mingwX64TestBinaries
+          -Dorg.gradle.jvmargs=-Xmx6g
+          --max-workers=1
           --no-configuration-cache
 
       - name: Test Windows target (mingwX64)
@@ -69,7 +71,20 @@ jobs:
         run: >
           ./gradlew
           mingwX64Test
+          -Dorg.gradle.jvmargs=-Xmx6g
+          --max-workers=1
           --no-configuration-cache
+
+      - name: Print JVM crash reason
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP -Filter 'hs_err_pid*.log' -File -ErrorAction SilentlyContinue |
+            ForEach-Object {
+              Write-Host "JVM crash log: $($_.Name)"
+              Get-Content $_.FullName -TotalCount 30 |
+                Select-String 'insufficient memory|memory allocation|EXCEPTION_|SIG[A-Z]+|Problematic frame'
+            }
 
       - name: Upload test reports (Windows)
         if: success() || failure()

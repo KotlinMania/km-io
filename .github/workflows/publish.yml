@@ -64,6 +64,7 @@ jobs:
             git diff --exit-code "$tag_head" "$EXPECTED_HEAD" -- . \
               ':(exclude).github/workflows/ci.yml' \
               ':(exclude).github/workflows/publish.yml' \
+              ':(exclude).github/workflows/windows.yml' \
               ':(exclude).github/scripts/central-release.py' \
               ':(exclude).github/scripts/test-central-release.py' \
               ':(exclude)buildSrc/src/main/java/io/github/kotlinmania/build/CentralPortalSupport.java' \
@@ -145,7 +146,13 @@ jobs:
         run: |
           set -euo pipefail
           read -r -a tasks <<< "$GRADLE_TASKS"
-          ./gradlew "${tasks[@]}" prepareCentralPublicationShard \
+          runner_limits=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            runner_limits=(-Dorg.gradle.jvmargs=-Xmx6g --max-workers=1)
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            runner_limits=(-Dorg.gradle.jvmargs=-Xmx4g --max-workers=1)
+          fi
+          ./gradlew "${runner_limits[@]}" "${tasks[@]}" prepareCentralPublicationShard \
             "-Pproject.central.publications=$PUBLICATIONS" --no-configuration-cache
       - name: Test Android Native x64 on the running emulator
         if: matrix.shard == 'android'
