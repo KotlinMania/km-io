@@ -22,6 +22,9 @@ internal external fun fd_prestat_dir_name(fd: Fd, pathPtr: Int, pathLen: Int): I
 @WasmImport("wasi_snapshot_preview1", "fd_read")
 internal external fun fd_read(fd: Fd, iovecPtr: Int, iovecLen: Int, resultPtr: Int): Int
 
+@WasmImport("wasi_snapshot_preview1", "fd_seek")
+internal external fun fdSeek(fd: Fd, offset: Long, whence: Int, resultPtr: Int): Int
+
 @WasmImport("wasi_snapshot_preview1", "fd_readdir")
 internal external fun fd_readdir(fd: Fd, bufPtr: Int, bufLen: Int, cookie: Long, resultPtr: Int): Int
 

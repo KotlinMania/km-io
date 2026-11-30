@@ -46,6 +46,9 @@ internal external interface Fs {
      */
     fun closeSync(fd: Int)
 
+    /** Read into a fixed-size buffer at a position without loading the entire file. */
+    fun readSync(fd: Int, buffer: NodeJsBuffer, offset: Int, length: Int, position: Double): Int
+
     /**
      * See https://nodejs.org/api/fs.html#fsreadfilesyncpath-options
      */

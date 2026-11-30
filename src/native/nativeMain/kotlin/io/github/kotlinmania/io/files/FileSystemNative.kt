@@ -79,6 +79,8 @@ public actual val SystemFileSystem: FileSystem =
             return Path(realpathImpl(path.pathString))
         }
 
+        override fun openSeekableSource(path: Path): SeekableSource = openSeekableSourceNative(path)
+
         override fun source(path: Path): RawSource {
             val openFile: CPointer<FILE>? = fopen(path.pathString, "rb")
             if (openFile == null) {
@@ -136,3 +138,5 @@ internal expect class OpaqueDirEntry : AutoCloseable {
 }
 
 internal expect fun opendir(path: String): OpaqueDirEntry
+
+internal expect fun openSeekableSourceNative(path: Path): SeekableSource

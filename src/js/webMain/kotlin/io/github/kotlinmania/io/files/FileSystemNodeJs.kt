@@ -8,6 +8,7 @@ package io.github.kotlinmania.io.files
 import io.github.kotlinmania.io.IOException
 import io.github.kotlinmania.io.RawSink
 import io.github.kotlinmania.io.RawSource
+import io.github.kotlinmania.io.node.buffer
 import io.github.kotlinmania.io.node.fs
 import io.github.kotlinmania.io.node.os
 import io.github.kotlinmania.io.withCaughtException
@@ -89,6 +90,30 @@ public actual val SystemFileSystem: FileSystem =
         }
 
         override fun source(path: Path): RawSource = FileSource(path)
+
+        override fun openSeekableSource(path: Path): SeekableSource {
+            if (!exists(path)) throw FileNotFoundException("File does not exist: $path")
+            if (metadataOrNull(path)?.isDirectory == true) throw IOException("Cannot open a directory: $path")
+            var fd = -1
+            withCaughtException { fd = fs.openSync(path.pathString, "r") }?.also {
+                throw IOException("Failed to open $path", it)
+            }
+            return PositionedSource(
+                maxPosition = 9_007_199_254_740_991L,
+                read = { offset, bytes ->
+                    val target = buffer.Buffer.allocUnsafe(bytes.size)
+                    var length = 0
+                    withCaughtException {
+                        length = fs.readSync(fd, target, 0, bytes.size, offset.toDouble())
+                    }?.also { throw IOException("Read failed for $path", it) }
+                    for (index in 0 until length) bytes[index] = target.readInt8(index)
+                    length
+                },
+                closeHandle = {
+                    withCaughtException { fs.closeSync(fd) }?.also { throw IOException("Close failed for $path", it) }
+                },
+            )
+        }
 
         override fun sink(path: Path, append: Boolean): RawSink = FileSink(path, append)
 

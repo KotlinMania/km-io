@@ -16,6 +16,7 @@ import io.github.kotlinmania.io.loadBytes
 import io.github.kotlinmania.io.loadInt
 import io.github.kotlinmania.io.loadString
 import io.github.kotlinmania.io.minOf
+import io.github.kotlinmania.io.readByteArray
 import io.github.kotlinmania.io.readToLinearMemory
 import io.github.kotlinmania.io.storeString
 import io.github.kotlinmania.io.wasi.Ciovec
@@ -29,6 +30,7 @@ import io.github.kotlinmania.io.wasi.OpenFlags
 import io.github.kotlinmania.io.wasi.Prestat
 import io.github.kotlinmania.io.wasi.PrestatType
 import io.github.kotlinmania.io.wasi.Rights
+import io.github.kotlinmania.io.wasi.fdSeek
 import io.github.kotlinmania.io.wasi.fd_close
 import io.github.kotlinmania.io.wasi.fd_prestat_dir_name
 import io.github.kotlinmania.io.wasi.fd_prestat_get
@@ -184,8 +186,33 @@ internal object WasiFileSystem : SystemFileSystemImpl() {
         }
     }
 
-    override fun source(path: Path): RawSource {
+    override fun source(path: Path): RawSource = FileSource(openReadDescriptor(path, seekable = false))
+
+    @OptIn(UnsafeWasmMemoryApi::class)
+    override fun openSeekableSource(path: Path): SeekableSource {
+        if (metadataOrNull(path)?.isDirectory == true) throw IOException("Cannot open a directory: $path")
+        val fd = openReadDescriptor(path, seekable = true)
+        val source = FileSource(fd)
+        return PositionedSource(
+            read = { offset, bytes ->
+                withScopedMemoryAllocator { allocator ->
+                    val result = allocator.allocate(8)
+                    val error = Errno(fdSeek(fd, offset, 0, result.address.toInt()))
+                    if (error != Errno.SUCCESS) throw IOException("Seek failed for $path: ${error.description}")
+                }
+                val sink = Buffer()
+                val count = source.readAtMostTo(sink, bytes.size.toLong()).toInt().coerceAtLeast(0)
+                if (count > 0) sink.readByteArray(count).copyInto(bytes)
+                count
+            },
+            closeHandle = source::close,
+        )
+    }
+
+    @OptIn(UnsafeWasmMemoryApi::class)
+    private fun openReadDescriptor(path: Path, seekable: Boolean): Fd {
         val (_, preOpen, relativePath) = PreOpens.resolvePreOpen(path)
+        val rights = if (seekable) listOf(Rights.FD_READ, Rights.FD_SEEK) else listOf(Rights.FD_READ)
 
         val fd =
             withScopedMemoryAllocator { allocator ->
@@ -200,7 +227,7 @@ internal object WasiFileSystem : SystemFileSystemImpl() {
                             pathPtr = stringBuffer.address.toInt(),
                             pathLen = stringBufferLength,
                             oflags = 0,
-                            fsRightsBase = listOf(Rights.FD_READ).toBitset(),
+                            fsRightsBase = rights.toBitset(),
                             fsRightsInheriting = 0,
                             fdFlags = 0,
                             resultPtr = fdPtr.address.toInt(),
@@ -212,7 +239,7 @@ internal object WasiFileSystem : SystemFileSystemImpl() {
                 }
                 fdPtr.loadInt()
             }
-        return FileSource(fd)
+        return fd
     }
 
     @OptIn(UnsafeWasmMemoryApi::class)
