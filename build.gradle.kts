@@ -590,11 +590,13 @@ kotlin {
         .withType<org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile>()
         .matching { it.name.startsWith("compileSwiftExportMain") }
         .configureEach {
-            // KGP's generated SwiftExport bridge files emit type-erased generic casts
-            // (dereferenceExternalRCRef(self) as GenericType<Any?>) without @Suppress("UNCHECKED_CAST").
-            // Disable UNCHECKED_CAST on KGP's generated bridge only while keeping
-            // allWarningsAsErrors = true for all source compilations and all other bridge diagnostics.
-            compilerOptions.freeCompilerArgs.add("-Xwarning-level=UNCHECKED_CAST:disabled")
+            // KGP's generated Swift Export bridge emits type-erased generic casts and
+            // discards the previous value of an atomic exchange in KotlinCoroutineSupport.
+            // Restrict these two exceptions to the generated bridge; keep -Werror enabled.
+            compilerOptions.freeCompilerArgs.addAll(
+                "-Xwarning-level=UNCHECKED_CAST:disabled",
+                "-Xwarning-level=RETURN_VALUE_NOT_USED:disabled",
+            )
         }
 
     // Native FFI — Kotlin/Native cinterop + per-target static wrapper library
