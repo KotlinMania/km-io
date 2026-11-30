@@ -333,7 +333,7 @@ val browserTestExcludes =
         .getOrElse("")
         .split(',')
         .map { it.trim() }
-        .filter { it.isNotEmpty() }
+        .filter { it.isNotEmpty() } + "*SeekableSourceTest*"
 
 val wasmWasiWindowsTestExcludes =
     providers

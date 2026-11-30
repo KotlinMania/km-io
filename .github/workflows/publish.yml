@@ -53,6 +53,8 @@ jobs:
             test "$GITHUB_REF_TYPE" = tag
             test "$GITHUB_REF_NAME" = "v$version"
             test "$(git rev-parse "refs/tags/v$version^{commit}")" = "$EXPECTED_HEAD"
+            test "$DEFAULT_BRANCH" = main
+            git merge-base --is-ancestor "$EXPECTED_HEAD" refs/remotes/origin/main
           elif [[ "$REAL_PUBLISH" == true ]]; then
             test "$PROTECTED_REF" = true
             test "$DEFAULT_BRANCH" = main
