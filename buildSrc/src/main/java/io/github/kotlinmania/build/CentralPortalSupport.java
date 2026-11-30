@@ -97,6 +97,8 @@ public final class CentralPortalSupport {
             maven.setUrl(project.uri(project.getLayout().getBuildDirectory().dir("staging-deploy")));
         }));
 
+        configurePlatformShards(project, publishing, publishProjectName);
+
         SigningExtension signing = project.getExtensions().getByType(SigningExtension.class);
         String signingKey = propOrNull(project, "signingInMemoryKey");
         String signingKeyId = propOrNull(project, "signingInMemoryKeyId");
@@ -204,6 +206,78 @@ public final class CentralPortalSupport {
         });
     }
 
+    private static String shardTaskName(String publication) {
+        return "publish" + Character.toUpperCase(publication.charAt(0)) + publication.substring(1)
+            + "PublicationToCentralPortalShardRepository";
+    }
+
+    private static java.util.Set<String> shardPublications(Project project) {
+        String raw = propOrNull(project, "project.central.publications");
+        java.util.Set<String> selected = new java.util.LinkedHashSet<>();
+        if (raw != null) {
+            for (String piece : raw.split(",", -1)) {
+                String selection = piece.trim();
+                if (!selection.matches("[A-Za-z][A-Za-z0-9]*") || !selected.add(selection)) {
+                    throw new GradleException("Invalid or duplicate publication in project.central.publications: " + selection);
+                }
+            }
+        }
+        return selected;
+    }
+
+    /** The hosted matrix tests each staged shard before the isolated packaging tasks run. */
+    public static boolean isSelectedShardTask(Project project, String name) {
+        return shardPublications(project).stream().map(CentralPortalSupport::shardTaskName).anyMatch(name::equals);
+    }
+
+    private static void configurePlatformShards(Project project, PublishingExtension publishing, String publishProjectName) {
+        var shard = project.getLayout().getBuildDirectory().dir("central-shard");
+        publishing.repositories(repos -> repos.maven(maven -> {
+            maven.setName("centralPortalShard");
+            maven.setUrl(project.uri(shard));
+        }));
+
+        java.util.Set<String> selected = shardPublications(project);
+        var clean = project.getTasks().register("cleanCentralPublicationShard", org.gradle.api.tasks.Delete.class, task ->
+            task.delete(shard)
+        );
+        var publicationTasks = project.getTasks().withType(PublishToMavenRepository.class).matching(task ->
+            selected.stream().map(CentralPortalSupport::shardTaskName).anyMatch(task.getName()::equals)
+        );
+        publicationTasks.configureEach(task -> task.dependsOn(clean));
+        project.getTasks().register("prepareCentralPublicationShard", task -> {
+            task.setGroup("publishing");
+            task.setDescription("Stages only an explicitly selected, separately tested set of Maven publications.");
+            task.dependsOn(publicationTasks);
+            task.doFirst(ignored -> {
+                java.util.Set<String> actual = new java.util.HashSet<>();
+                for (PublishToMavenRepository publicationTask : publicationTasks) {
+                    actual.add(publicationTask.getPublication().getName());
+                    if (publicationTask.getState().getFailure() != null || publicationTask.getState().getSkipped()) {
+                        throw new GradleException("Publication shard task failed or was skipped: " + publicationTask.getName());
+                    }
+                }
+                if (selected.isEmpty() || !selected.equals(actual)) {
+                    throw new GradleException("Expected publication tasks for " + selected + " but got " + actual);
+                }
+            });
+        });
+
+        project.getTasks().register("publishAssembledCentralBundle", task -> {
+            task.setGroup("publishing");
+            task.setDescription("Uploads an existing, verified and signed Central bundle without compiling anything.");
+            task.doLast(ignored -> {
+                String path = propOrNull(project, "project.central.bundleFile");
+                if (path == null) throw new GradleException("Set project.central.bundleFile to the verified release ZIP.");
+                File bundle = project.file(path);
+                if (!bundle.isFile() || !bundle.getName().equals(publishProjectName + "-" + project.getVersion() + "-bundle.zip")) {
+                    throw new GradleException("Assembled bundle name must match the project coordinate: " + bundle);
+                }
+                uploadToCentralPortal(project, publishProjectName, bundle);
+            });
+        });
+    }
+
     private static void uploadToCentralPortal(Project project, String publishProjectName, File bundle) {
         String user = propOrNull(project, "mavenCentralUsername");
         if (user == null) {
@@ -239,16 +313,16 @@ public final class CentralPortalSupport {
             "Content-Type: application/octet-stream" + crlf + crlf
         ).getBytes(StandardCharsets.UTF_8);
         byte[] epilogue = (crlf + "--" + boundary + "--" + crlf).getBytes(StandardCharsets.UTF_8);
-        byte[] bundleBytes;
+        HttpRequest.BodyPublisher body;
         try {
-            bundleBytes = Files.readAllBytes(bundle.toPath());
+            body = HttpRequest.BodyPublishers.concat(
+                HttpRequest.BodyPublishers.ofByteArray(preamble),
+                HttpRequest.BodyPublishers.ofFile(bundle.toPath()),
+                HttpRequest.BodyPublishers.ofByteArray(epilogue)
+            );
         } catch (IOException e) {
             throw new GradleException("Failed to read bundle " + bundle, e);
         }
-        byte[] body = new byte[preamble.length + bundleBytes.length + epilogue.length];
-        System.arraycopy(preamble, 0, body, 0, preamble.length);
-        System.arraycopy(bundleBytes, 0, body, preamble.length, bundleBytes.length);
-        System.arraycopy(epilogue, 0, body, preamble.length + bundleBytes.length, epilogue.length);
 
         String deploymentName = publishProjectName + "-" + project.getVersion();
         URI uploadUri = URI.create(
@@ -259,7 +333,7 @@ public final class CentralPortalSupport {
             .timeout(Duration.ofMinutes(10))
             .header("Authorization", "Bearer " + token)
             .header("Content-Type", "multipart/form-data; boundary=" + boundary)
-            .POST(HttpRequest.BodyPublishers.ofByteArray(body))
+            .POST(body)
             .build();
 
         HttpResponse<String> response;

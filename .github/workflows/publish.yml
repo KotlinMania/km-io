@@ -6,103 +6,260 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish and release to Maven Central (requires secrets)"
+        description: Sign and publish this verified build (false performs a full unsigned dry run)
         type: boolean
         required: false
         default: false
 
-# Publishing targets Maven Central via the Sonatype Central Portal using external secrets;
-# no GitHub-side write permissions are needed. Checkout only requires read.
 permissions:
   contents: read
 
+concurrency:
+  group: central-release-${{ github.repository }}-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_PUBLICATIONS: kotlinMultiplatform,jvm,js,wasmJs,wasmWasi,android,androidNativeArm64,androidNativeX64,macosArm64,iosArm64,iosSimulatorArm64,tvosArm64,tvosSimulatorArm64,watchosDeviceArm64,watchosSimulatorArm64,linuxX64,linuxArm64,mingwX64
+
 jobs:
-  android-device-test:
-    name: Verify Android Emulator Device Tests
-    if: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
+  release-source:
     runs-on: ubuntu-26.04
-    permissions:
-      contents: read
+    outputs:
+      head: ${{ steps.identity.outputs.head }}
+      name: ${{ steps.identity.outputs.name }}
+      version: ${{ steps.identity.outputs.version }}
+      group: ${{ steps.identity.outputs.group }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-      - name: Set up JDK 21
-        uses: actions/setup-java@v6.1.0
+      - uses: actions/checkout@v7
         with:
-          distribution: 'zulu'
-          java-version: '21'
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6.4.0
-      - name: Run Android emulator device tests (KVM)
-        run: ./gradlew setupAndroidSdk verifyAndroidDeviceTestResults --no-configuration-cache
-      - name: Upload verified Android device test results
-        uses: actions/upload-artifact@v7
-        with:
-          name: android-device-test-results
-          path: build/outputs/androidTest-results/connected/
-          retention-days: 1
-          if-no-files-found: error
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify release identity
+        id: identity
+        env:
+          EXPECTED_HEAD: ${{ github.sha }}
+          REAL_PUBLISH: ${{ github.event_name == 'release' || inputs.publish }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PROTECTED_REF: ${{ github.ref_protected }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          name=$(sed -n 's/^project.name=//p' gradle.properties)
+          version=$(sed -n 's/^project.version=//p' gradle.properties)
+          group=$(sed -n 's/^project.group=//p' gradle.properties)
+          [[ "$name" =~ ^[a-z][a-z0-9.-]*$ && "$version" =~ ^[0-9]+(\.[0-9]+){2}([.-][a-zA-Z0-9.-]+)?$ && "$group" =~ ^[a-z][a-z0-9.]+$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            test "$GITHUB_REF_TYPE" = tag
+            test "$GITHUB_REF_NAME" = "v$version"
+            test "$(git rev-parse "refs/tags/v$version^{commit}")" = "$EXPECTED_HEAD"
+          elif [[ "$REAL_PUBLISH" == true ]]; then
+            test "$PROTECTED_REF" = true
+            test "$DEFAULT_BRANCH" = main
+            test "$GITHUB_REF" = refs/heads/main
+            test "$version" = 0.5.0
+            tag_head=$(git rev-parse 'refs/tags/v0.5.0^{commit}')
+            git merge-base --is-ancestor "$tag_head" "$EXPECTED_HEAD"
+            # Retry the original release only with the exact same library sources and metadata.
+            git diff --exit-code "$tag_head" "$EXPECTED_HEAD" -- . \
+              ':(exclude).github/workflows/ci.yml' \
+              ':(exclude).github/workflows/publish.yml' \
+              ':(exclude).github/scripts/central-release.py' \
+              ':(exclude)buildSrc/src/main/java/io/github/kotlinmania/build/CentralPortalSupport.java' \
+              ':(exclude)build.gradle.kts'
+          fi
+          printf 'head=%s\nname=%s\nversion=%s\ngroup=%s\n' "$EXPECTED_HEAD" "$name" "$version" "$group" >> "$GITHUB_OUTPUT"
 
-  publish:
-    name: Publish to Maven Central
-    needs: [android-device-test]
-    if: ${{ always() && (needs.android-device-test.result == 'success' || needs.android-device-test.result == 'skipped') }}
-    runs-on: macos-latest
+  platform-ci:
+    needs: release-source
+    uses: ./.github/workflows/ci.yml
+    with:
+      target: all
+      platform: all
+      phase: build-and-test
 
-    permissions:
-      contents: read
-
+  stage:
+    name: Stage ${{ matrix.shard }}
+    needs: [release-source, platform-ci]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: apple-root
+            runner: macos-latest
+            publications: kotlinMultiplatform,macosArm64,iosArm64,iosSimulatorArm64,tvosArm64,tvosSimulatorArm64,watchosDeviceArm64,watchosSimulatorArm64
+            gradle_tasks: macosArm64Test iosSimulatorArm64Test tvosSimulatorArm64Test watchosSimulatorArm64Test
+          - shard: jvm-and-web
+            runner: ubuntu-26.04
+            publications: jvm,js,wasmJs,wasmWasi
+            gradle_tasks: jvmTest jsNodeTest wasmJsNodeTest wasmWasiNodeTest
+          - shard: android
+            runner: ubuntu-26.04
+            publications: android,androidNativeArm64,androidNativeX64
+            gradle_tasks: setupAndroidSdk testAndroidHostTest verifyAndroidDeviceTestResults androidNativeArm64TestBinaries androidNativeX64TestBinaries
+          - shard: linux
+            runner: ubuntu-26.04
+            publications: linuxX64,linuxArm64
+            gradle_tasks: linuxX64Test linuxArm64TestBinaries
+          - shard: windows
+            runner: windows-latest
+            publications: mingwX64
+            gradle_tasks: mingwX64Test
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_HEAD: ${{ needs.release-source.outputs.head }}
+      RELEASE_NAME: ${{ needs.release-source.outputs.name }}
+      RELEASE_VERSION: ${{ needs.release-source.outputs.version }}
+      RELEASE_GROUP: ${{ needs.release-source.outputs.group }}
+      PUBLICATIONS: ${{ matrix.publications }}
+      GRADLE_TASKS: ${{ matrix.gradle_tasks }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v6.1.0
+      - uses: actions/checkout@v7
         with:
-          distribution: 'zulu'
+          ref: ${{ needs.release-source.outputs.head }}
+          persist-credentials: false
+      - uses: actions/setup-java@v6.1.0
+        with:
+          distribution: zulu
           java-version: '21'
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6.4.0
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7.1.0
+      - uses: gradle/actions/setup-gradle@v6.4.0
+      - uses: actions/setup-node@v7.1.0
+        if: matrix.shard == 'jvm-and-web'
         with:
           node-version: '24'
           check-latest: true
-
-      - name: Set up Yarn
+      - name: Prepare Yarn
+        if: matrix.shard == 'jvm-and-web'
         run: |
           corepack enable
           corepack prepare yarn@1.22.22 --activate
-
-      - name: Check JavaScript toolchain
+          echo "ORG_GRADLE_PROJECT_kotlin_js_yarn_download=false" >> "$GITHUB_ENV"
+      - name: Verify checkout
+        run: test "$(git rev-parse HEAD)" = "$RELEASE_HEAD"
+      - name: Verify platform and stage unsigned publications
         run: |
-          node --version
-          npm --version
-          yarn --version
-
-      - name: Build (dry run)
-        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish }}
-        # Keep workflow_dispatch safe (no publishing), and keep runtime low by focusing on JVM/Android output.
-        env:
-          ORG_GRADLE_PROJECT_kotlin_js_yarn_download: "false"
-        run: ./gradlew setupAndroidSdk androidPublicationBundle --no-configuration-cache
-
-      - name: Download verified Android device test results
-        if: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
-        uses: actions/download-artifact@v8
+          set -euo pipefail
+          read -r -a tasks <<< "$GRADLE_TASKS"
+          ./gradlew "${tasks[@]}" prepareCentralPublicationShard \
+            "-Pproject.central.publications=$PUBLICATIONS" --no-configuration-cache
+      - name: Test Android Native x64 on the running emulator
+        if: matrix.shard == 'android'
+        run: |
+          set -euo pipefail
+          sdk=$(sed -n 's/^sdk.dir=//p' local.properties)
+          adb="$sdk/platform-tools/adb"
+          test "$("$adb" shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64
+          path="/data/local/tmp/km-io-release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          "$adb" shell mkdir -p "$path"
+          trap '"$adb" shell rm -rf "$path"' EXIT
+          "$adb" push build/bin/androidNativeX64/debugTest/test.kexe "$path/test.kexe"
+          "$adb" shell "chmod 700 '$path/test.kexe' && cd '$path' && TMPDIR='$path' ./test.kexe --ktest_logger=GTEST" | tee build/android-native-release-tests.log
+          grep -Eq '\[  PASSED  \] [1-9][0-9]* tests?\.' build/android-native-release-tests.log
+      - name: Manifest the release shard
+        run: |
+          python3 .github/scripts/central-release.py manifest --shard build/central-shard \
+            --head "$RELEASE_HEAD" --name "$RELEASE_NAME" --version "$RELEASE_VERSION" \
+            --group "$RELEASE_GROUP" --publications "$PUBLICATIONS"
+      - name: Upload the verified unsigned shard
+        uses: actions/upload-artifact@v7
         with:
-          name: android-device-test-results
-          path: build/outputs/androidTest-results/connected
+          name: central-shard-${{ matrix.shard }}
+          path: build/central-shard/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload Android test receipts
+        if: matrix.shard == 'android' && !cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: central-android-test-receipts
+          path: |
+            build/outputs/androidTest-results/connected/
+            build/android-native-release-tests.log
+          if-no-files-found: warn
+          retention-days: 7
 
-      - name: Publish to Maven Central
-        if: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
-        run: ./gradlew setupAndroidSdk publishToCentralPortal -PcentralPublishingType=AUTOMATIC --no-configuration-cache
+  assemble:
+    name: Verify and assemble staged publications
+    needs: [release-source, stage]
+    runs-on: ubuntu-26.04
+    env:
+      RELEASE_HEAD: ${{ needs.release-source.outputs.head }}
+      RELEASE_NAME: ${{ needs.release-source.outputs.name }}
+      RELEASE_VERSION: ${{ needs.release-source.outputs.version }}
+      RELEASE_GROUP: ${{ needs.release-source.outputs.group }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-source.outputs.head }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: central-shard-*
+          path: build/central-input
+          merge-multiple: false
+      - name: Verify unsigned bundle (also required for dry runs)
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_HEAD"
+          mkdir -p build/central-output/unsigned
+          python3 .github/scripts/central-release.py assemble --input build/central-input \
+            --output "build/central-output/unsigned/$RELEASE_NAME-$RELEASE_VERSION-bundle.zip" --head "$RELEASE_HEAD" \
+            --name "$RELEASE_NAME" --version "$RELEASE_VERSION" --group "$RELEASE_GROUP" \
+            --publications "$RELEASE_PUBLICATIONS"
+      - name: Upload the verified dry-run output
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish
+        uses: actions/upload-artifact@v7
+        with:
+          name: central-unsigned-bundle
+          path: build/central-output/unsigned/${{ env.RELEASE_NAME }}-${{ env.RELEASE_VERSION }}-bundle.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Sign verified shards and upload without rebuilding
+    needs: [release-source, assemble]
+    if: github.event_name == 'release' || inputs.publish
+    runs-on: ubuntu-26.04
+    env:
+      RELEASE_HEAD: ${{ needs.release-source.outputs.head }}
+      RELEASE_NAME: ${{ needs.release-source.outputs.name }}
+      RELEASE_VERSION: ${{ needs.release-source.outputs.version }}
+      RELEASE_GROUP: ${{ needs.release-source.outputs.group }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-source.outputs.head }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: central-shard-*
+          path: build/central-input
+          merge-multiple: false
+      - name: Sign and assemble the exact verified artifacts
         env:
-          ORG_GRADLE_PROJECT_kotlin_js_yarn_download: "false"
+          CENTRAL_SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          CENTRAL_SIGNING_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          CENTRAL_SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_HEAD"
+          mkdir -p build/central-output/signed
+          python3 .github/scripts/central-release.py assemble --input build/central-input \
+            --output "build/central-output/signed/$RELEASE_NAME-$RELEASE_VERSION-bundle.zip" --head "$RELEASE_HEAD" \
+            --name "$RELEASE_NAME" --version "$RELEASE_VERSION" --group "$RELEASE_GROUP" \
+            --publications "$RELEASE_PUBLICATIONS" --sign
+      - uses: actions/setup-java@v6.1.0
+        with:
+          distribution: zulu
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6.4.0
+      - name: Publish signed bundle to Central
+        env:
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
-          ORG_GRADLE_PROJECT_signingInMemoryKeyId: ${{ secrets.SIGNING_KEY_ID }}
-          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
-          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
+        run: |
+          ./gradlew publishAssembledCentralBundle \
+            "-Pproject.central.bundleFile=$PWD/build/central-output/signed/$RELEASE_NAME-$RELEASE_VERSION-bundle.zip" \
+            -PcentralPublishingType=AUTOMATIC --no-configuration-cache
