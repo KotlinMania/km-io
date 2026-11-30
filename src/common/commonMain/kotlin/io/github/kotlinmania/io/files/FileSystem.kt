@@ -111,6 +111,17 @@ public sealed interface FileSystem {
     public fun source(path: Path): RawSource
 
     /**
+     * Opens a regular file for seekable, read-only access. The source starts at offset zero.
+     *
+     * The caller owns the returned handle and must close it. Reads can be short; a positive
+     * request at EOF returns -1. No whole-file buffer is created.
+     *
+     * @throws FileNotFoundException when [path] does not exist.
+     * @throws io.github.kotlinmania.io.IOException when the file cannot be opened for reading.
+     */
+    public fun openSeekableSource(path: Path): SeekableSource
+
+    /**
      * Returns [RawSink] to write into a file the [path] points to.
      * Depending on [append] value, the file will be overwritten or data will be appened to it.
      * File will be created if it does not exist yet.

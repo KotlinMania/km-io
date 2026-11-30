@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## km-io 0.5.0
+
+- Added `FileSystem.openSeekableSource(path)` for read-only, 64-bit byte offsets,
+  short reads, and EOF without loading the whole file.
+- Node-backed JS/Wasm uses exact JavaScript integer offsets; WASI requires
+  a host-preopened filesystem with seek rights. Browser builds have no host file access.
+
 ## 0.9.0
 > Published 20 February 2026
 

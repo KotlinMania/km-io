@@ -101,6 +101,8 @@ public actual val SystemFileSystem: FileSystem =
 
         override fun source(path: Path): RawSource = FileInputStream(path.file).asSource()
 
+        override fun openSeekableSource(path: Path): SeekableSource = openSeekableSourceJvm(path)
+
         override fun sink(path: Path, append: Boolean): RawSink = FileOutputStream(path.file, append).asSink()
 
         override fun resolve(path: Path): Path {

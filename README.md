@@ -32,6 +32,30 @@ which includes the `FileSystem` interface and its default implementation - `Syst
 - `io.github.kotlinmania.io.files` - filesystem support;
 - `io.github.kotlinmania.io.unsafe` - unsafe buffer and byte string access.
 
+## Seeking within a file
+
+Use `SystemFileSystem.openSeekableSource(path)` when you need to read a file
+header, jump to a record, or reread a region without loading the entire file.
+Close the source with `use`; its position is an absolute byte offset.
+
+```kotlin
+import io.github.kotlinmania.io.Buffer
+import io.github.kotlinmania.io.files.Path
+import io.github.kotlinmania.io.files.SystemFileSystem
+
+SystemFileSystem.openSeekableSource(Path("example.bin")).use { source ->
+    source.seek(4096L)
+    val bytes = Buffer()
+    val count = source.readAtMostTo(bytes, 32L) // May be short; -1 means EOF.
+}
+```
+
+Node.js (Kotlin/JS and Wasm/JS) supports exact offsets through
+`Number.MAX_SAFE_INTEGER`; browser builds have no host filesystem.
+Wasm/WASI requires a host-preopened directory with read and seek rights.
+Seeking past EOF does not extend the file. Do not seek an underlying source
+while using a buffered wrapper that may still contain earlier bytes.
+
 ## Using in your projects
 
 > Note that the library is experimental, and the API is subject to change.
@@ -48,7 +72,7 @@ repositories {
 Add the library to dependencies:
 ```kotlin
 dependencies {
-    implementation("io.github.kotlinmania:km-io:0.4.0")
+    implementation("io.github.kotlinmania:km-io:0.5.0")
 }
 ```
 
@@ -58,7 +82,7 @@ kotlin {
     sourceSets {
         commonMain {
             dependencies {
-                implementation("io.github.kotlinmania:km-io:0.4.0")
+                implementation("io.github.kotlinmania:km-io:0.5.0")
             }
         }
     }
@@ -72,7 +96,7 @@ Add the library to dependencies:
 <dependency>
     <groupId>io.github.kotlinmania</groupId>
     <artifactId>km-io-jvm</artifactId>
-    <version>0.4.0</version>
+    <version>0.5.0</version>
 </dependency>
 ```
 

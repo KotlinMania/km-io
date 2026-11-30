@@ -752,7 +752,7 @@ kotlin {
 
         nativeMain.dependencies {}
         nativeTest.dependencies {}
-        named("posixMain").dependencies {}
+        named("posixMain").dependencies { implementation(libs.libc.kotlin) }
         named("posixTest").dependencies {}
 
         appleMain.dependencies {}
@@ -794,7 +794,7 @@ kotlin {
         androidNativeX64Main.dependencies {}
         androidNativeX64Test.dependencies {}
 
-        mingwMain.dependencies {}
+        mingwMain.dependencies { implementation(libs.windows.sys.kotlin) }
         mingwTest.dependencies {}
         mingwX64Main.dependencies {}
         mingwX64Test.dependencies {}
