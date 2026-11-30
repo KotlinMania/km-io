@@ -1,6 +1,17 @@
 name: CI
 
 on:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        default: all
+      platform:
+        type: string
+        default: all
+      phase:
+        type: string
+        default: build-and-test
   workflow_dispatch:
     inputs:
       target:
